@@ -26,7 +26,13 @@ if ~exist('dry_run',   'var'), dry_run   = false;  end
 if ~exist('log_dir',   'var'), log_dir   = ['../Output/logs']; end
 if ~exist('hist_links','var'), hist_links = '';  end  % unset = none
 if ~exist('core_csv',  'var')
-    core_csv = fullfile('..', 'ismip7_scalars', 'data', ...
+    % Anchor to this file, not to the current directory: the repo root and
+    % matlab/ are both plausible working directories for a driver, and a
+    % '../ismip7_scalars/...' path only resolves from one of them.  A
+    % silently empty table would turn every table-paired projection into a
+    % skip.
+    core_csv = fullfile(fileparts(mfilename('fullpath')), '..', ...
+                        'ismip7_scalars', 'data', ...
                         'ISMIP7_experiments_CORE.csv');
 end
 
@@ -37,7 +43,7 @@ if ~isempty(hist_links)
     links = load_hist_links(hist_links);
     if isempty(fieldnames(links))
         error(['no usable links in %s -- the file is missing or has no ' ...
-               'configid,hist_configid rows'], hist_links);
+               'group,model,configid,hist_configid rows'], hist_links);
     end
 end
 
@@ -73,6 +79,8 @@ for k = 1:numel(units)
                         region, unit.group, unit.model, unit.exp_group, ...
                         unit.configid));
     fprintf('[RUN ] %s -- %s\n', key, note);
+    % diary appends; Python replaces each unit's log, so clear the old one.
+    if exist(log_path, 'file'), delete(log_path); end
     diary(log_path);
     try
         run_unit(s);
@@ -130,7 +138,9 @@ function [units, skips] = discover_units(root)
         key = [group '/' model '/' exp_group '/' configid];
         if isempty(regexp(exp_group, '^(CORE|ESM|PPE)$', 'once')) || ...
            isempty(regexp(configid, '^[CEP]\d{3}$', 'once'))
-            skips(end+1, :) = {key, 'non-standard dir', ''};
+            % Prefixed like every other skip row: the summary counter matches
+            % rows starting with 'SKIP', and Python prefixes this reason too.
+            skips(end+1, :) = {key, 'SKIP: non-standard dir', ''};
             continue
         end
         units(end+1, :) = {struct('group', group, 'model', model, ...
@@ -194,9 +204,13 @@ function [s, note] = plan_unit(unit, core, links, region, modelpath, ...
         scenario = parts{8};
     end
 
+    % The struct fields become scalars.m workspace variables, so this must
+    % be 'exp': that is the variable scalars.m reads (line 31), not
+    % 'experiment'.  Any other name would leave every unit on the region's
+    % default experiment.
     s = struct('region', region, 'group', parts{3}, 'model', parts{4}, ...
                'modelid', parts{5}, 'esm', parts{6}, 'forcingid', parts{7}, ...
-               'experiment', parts{8}, 'configid', unit.configid, ...
+               'exp', parts{8}, 'configid', unit.configid, ...
                'exp_group', unit.exp_group, 'modelpath', modelpath, ...
                'datapath', datapath, 'flg_mm', flg_mm, 'flg_bm', flg_bm, ...
                'flg_base', flg_base);
@@ -216,15 +230,16 @@ function [s, note] = plan_unit(unit, core, links, region, modelpath, ...
     hcid = hist_configid_for(unit.configid, core);
     hist_exp_group = '';
     if isempty(hcid)
-        if ~isfield(links, unit.configid)
+        key = link_key(unit.group, unit.model, unit.configid);
+        if ~isfield(links, key)
             note = sprintf(['no historical run is defined for %s (''%s''); ' ...
                             'declare one with hist_links or run it by hand ' ...
                             'with hist_configid'], unit.configid, scenario);
             s = [];
             return
         end
-        hcid = links.(unit.configid).hist_configid;
-        hist_exp_group = links.(unit.configid).hist_exp_group;
+        hcid = links.(key).hist_configid;
+        hist_exp_group = links.(key).hist_exp_group;
     end
     if strcmp(hcid, unit.configid)
         note = [unit.configid ' would be paired against itself; ' ...
@@ -323,37 +338,61 @@ function core = load_core_csv(path)
 end
 
 function links = load_hist_links(path)
-    % configid -> {hist_configid, hist_exp_group} from a user-supplied
-    % links CSV.  Columns: configid, hist_configid and an optional
-    % hist_exp_group (empty = the projection's own experiment group).
-    % Malformed rows are warned about and skipped.
+    % The history links CSV, keyed on the whole unit: the returned struct
+    % has a field per link_key(group, model, configid) holding
+    % {hist_configid, hist_exp_group}.  Columns: group, model, configid,
+    % hist_configid and an optional hist_exp_group (empty = the projection's
+    % own experiment group).  ESM/PPE configids are numbered within each
+    % model, so a configid alone would apply one model's pairing to every
+    % model in the batch.  Malformed and repeated rows are warned about.
     links = struct();
     if ~exist(path, 'file')
         return
     end
     [header, rows] = read_csv_rows(path);
+    i_grp = find(strcmp(header, 'group'));
+    i_mod = find(strcmp(header, 'model'));
     i_cid = find(strcmp(header, 'configid'));
     i_hcid = find(strcmp(header, 'hist_configid'));
-    i_grp = find(strcmp(header, 'hist_exp_group'));
+    i_hgrp = find(strcmp(header, 'hist_exp_group'));
     for k = 1:numel(rows)
         row = rows{k};
+        grp = csv_cell(row, i_grp);
+        mod = csv_cell(row, i_mod);
         cid = csv_cell(row, i_cid);
         hcid = csv_cell(row, i_hcid);
-        if isempty(cid) || isempty(hcid)
+        if isempty(grp) || isempty(mod) || isempty(cid) || isempty(hcid)
             fprintf('WARNING: %s: malformed row\n', path);
             continue
         end
-        links.(cid) = struct('hist_configid', hcid, ...
-                             'hist_exp_group', csv_cell(row, i_grp));
+        key = link_key(grp, mod, cid);
+        if isfield(links, key)
+            fprintf(['WARNING: %s: %s/%s/%s is listed twice; keeping %s ' ...
+                     'and dropping %s\n'], path, grp, mod, cid, hcid, ...
+                    links.(key).hist_configid);
+        end
+        links.(key) = struct('hist_configid', hcid, ...
+                             'hist_exp_group', csv_cell(row, i_hgrp));
     end
+end
+
+function key = link_key(group, model, configid)
+    % A struct field name for one unit.  Units reaching a link lookup have
+    % passed the strict-filename check, which forbids underscores inside
+    % group and model, so the '/' separators keep reachable keys distinct.
+    key = matlab.lang.makeValidName([group '/' model '/' configid]);
 end
 
 function [header, rows] = read_csv_rows(path)
     % The header cells and one cell array of rows per data line, with the
     % UTF-8 BOM and CRLF endings the bundled table carries stripped.
+    % fileread returns the BOM as the single character U+FEFF (65279), not
+    % as the byte triple 239 187 191, so both forms are stripped -- the
+    % character one is what actually matches here.
     txt = fileread(path);
     txt = strrep(txt, sprintf('\r\n'), sprintf('\n'));
     txt = strrep(txt, char([239 187 191]), '');
+    txt = strrep(txt, char(65279), '');
     lines = strsplit(strtrim(txt), sprintf('\n'));
     header = strsplit(lines{1}, ',');
     rows = cell(numel(lines) - 1, 1);

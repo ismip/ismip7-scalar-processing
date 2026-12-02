@@ -64,28 +64,40 @@ def load_core_csv(path=None):
 
 
 def load_hist_links(path):
-    """``configid -> (hist_configid, hist_exp_group_or_None)`` from a CSV.
+    """``(group, model, configid) -> (hist_configid, hist_exp_group_or_None)``.
 
-    Columns: ``configid``, ``hist_configid`` and an optional
-    ``hist_exp_group``.  A row without the group links the historical run
-    into the projection's own experiment group.
+    Columns: ``group``, ``model``, ``configid``, ``hist_configid`` and an
+    optional ``hist_exp_group``.  A row without the group links the
+    historical run into the projection's own experiment group.
 
-    Malformed rows are warned about and skipped; a missing or unreadable
-    file is the caller's error -- see :func:`main`, which refuses to run
-    with links that cannot be loaded.
+    The key carries the group and model because ESM/PPE configids are
+    numbered within each model: P007 means something else under another
+    group or model, so a configid alone would apply one model's pairing to
+    every model in the batch.
+
+    Malformed rows are warned about and skipped, and so is a repeated key --
+    in a hand-written file that is a copy-paste slip rather than intent.  A
+    missing or unreadable file is the caller's error -- see :func:`main`,
+    which refuses to run with links that cannot be loaded.
     """
     links = {}
     if not os.path.exists(path):
         return links
     with open(path, newline='', encoding='utf-8-sig') as f:
         for row in csv.DictReader(f):
+            grp = (row.get('group') or '').strip()
+            model = (row.get('model') or '').strip()
             cid = (row.get('configid') or '').strip()
             hcid = (row.get('hist_configid') or '').strip()
-            group = (row.get('hist_exp_group') or '').strip() or None
-            if not cid or not hcid:
+            hgrp = (row.get('hist_exp_group') or '').strip() or None
+            if not (grp and model and cid and hcid):
                 print(f'WARNING: {path}: malformed row {row}')
                 continue
-            links[cid] = (hcid, group)
+            key = (grp, model, cid)
+            if key in links:
+                print(f'WARNING: {path}: {grp}/{model}/{cid} is listed twice; '
+                      f'keeping {hcid} and dropping {links[key][0]}')
+            links[key] = (hcid, hgrp)
     return links
 
 
@@ -173,7 +185,7 @@ def build_command(args, unit, core, links):
         hcid = hist_configid_for(configid, core)
         hist_exp_group = None
         if hcid is None:
-            link = links.get(configid)
+            link = links.get((group, model, configid))
             if link is None:
                 return None, (
                     f"no historical run is defined for {configid} "
@@ -258,8 +270,8 @@ def build_parser():
                         help='Override the bundled CORE experiment table')
     parser.add_argument('--hist-links', default=None,
                         help='CSV linking configids without a table entry to '
-                             'their historical run: configid,hist_configid'
-                             '[,hist_exp_group]')
+                             'their historical run: group,model,configid,'
+                             'hist_configid[,hist_exp_group]')
     parser.add_argument('--python', default=sys.executable,
                         help='Interpreter used to run each unit')
     parser.add_argument('--log-dir', default=None,
@@ -318,7 +330,8 @@ def main(argv=None):
         links = load_hist_links(args.hist_links)
         if not links:
             parser.error(f'no usable links in {args.hist_links} -- the file '
-                         f'is missing or has no configid,hist_configid rows')
+                         f'is missing or has no group,model,configid,'
+                         f'hist_configid rows')
     units, skips = discover_units(args.modelpath)
     units = [u for u in units if keep_unit(args, u)]
 

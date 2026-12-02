@@ -96,22 +96,58 @@ class TestLoadCoreCsv:
 
 
 class TestLoadHistLinks:
-    def test_two_column_row_links_the_projection_group(self, tmp_path):
+    def test_row_links_the_projection_group(self, tmp_path):
         path = tmp_path / 'links.csv'
-        path.write_text('configid,hist_configid\nP007,P001\n')
-        assert load_hist_links(str(path)) == {'P007': ('P001', None)}
+        path.write_text('group,model,configid,hist_configid\n'
+                        'ISMIP7,SYNTH1,P007,P001\n')
+        assert load_hist_links(str(path)) == {
+            ('ISMIP7', 'SYNTH1', 'P007'): ('P001', None)}
 
     def test_explicit_hist_exp_group_column_is_kept(self, tmp_path):
         path = tmp_path / 'links.csv'
-        path.write_text('configid,hist_configid,hist_exp_group\n'
-                        'E005,C001,CORE\n')
-        assert load_hist_links(str(path)) == {'E005': ('C001', 'CORE')}
+        path.write_text('group,model,configid,hist_configid,hist_exp_group\n'
+                        'ISMIP7,SYNTH1,E005,C001,CORE\n')
+        assert load_hist_links(str(path)) == {
+            ('ISMIP7', 'SYNTH1', 'E005'): ('C001', 'CORE')}
+
+    def test_the_same_configid_under_two_models_is_two_keys(self, tmp_path):
+        """PPE numbering is per model, so P007 pairs differently in each."""
+        path = tmp_path / 'links.csv'
+        path.write_text('group,model,configid,hist_configid\n'
+                        'GroupA,ModelA,P007,P001\n'
+                        'GroupB,ModelB,P007,P003\n')
+        links = load_hist_links(str(path))
+        assert links[('GroupA', 'ModelA', 'P007')] == ('P001', None)
+        assert links[('GroupB', 'ModelB', 'P007')] == ('P003', None)
 
     def test_malformed_row_is_skipped_with_a_warning(self, tmp_path, capsys):
         path = tmp_path / 'links.csv'
-        path.write_text('configid,hist_configid\nP007\nE005,C001\n')
-        assert load_hist_links(str(path)) == {'E005': ('C001', None)}
+        path.write_text('group,model,configid,hist_configid\n'
+                        'ISMIP7,SYNTH1,P007\n'
+                        'ISMIP7,SYNTH1,E005,C001\n')
+        assert load_hist_links(str(path)) == {
+            ('ISMIP7', 'SYNTH1', 'E005'): ('C001', None)}
         assert 'malformed' in capsys.readouterr().out
+
+    def test_a_row_without_group_or_model_is_malformed(self, tmp_path,
+                                                      capsys):
+        """The old configid-only schema is refused, not half-read."""
+        path = tmp_path / 'links.csv'
+        path.write_text('configid,hist_configid\nP007,P001\n')
+        assert load_hist_links(str(path)) == {}
+        assert 'malformed' in capsys.readouterr().out
+
+    def test_a_repeated_key_warns_and_keeps_the_last_row(self, tmp_path,
+                                                        capsys):
+        path = tmp_path / 'links.csv'
+        path.write_text('group,model,configid,hist_configid\n'
+                        'ISMIP7,SYNTH1,P007,P001\n'
+                        'ISMIP7,SYNTH1,P007,P005\n')
+        links = load_hist_links(str(path))
+        assert links == {('ISMIP7', 'SYNTH1', 'P007'): ('P005', None)}
+        out = capsys.readouterr().out
+        assert 'listed twice' in out
+        assert 'P005' in out and 'P001' in out
 
     def test_missing_file_returns_empty(self, tmp_path):
         assert load_hist_links(str(tmp_path / 'nope.csv')) == {}
@@ -120,8 +156,10 @@ class TestLoadHistLinks:
         """The bundled CORE table ships with a BOM; links files may too."""
         path = tmp_path / 'links.csv'
         path.write_bytes(
-            '﻿configid,hist_configid\r\nP007,P001\r\n'.encode('utf-8'))
-        assert load_hist_links(str(path)) == {'P007': ('P001', None)}
+            '﻿group,model,configid,hist_configid\r\n'
+            'ISMIP7,SYNTH1,P007,P001\r\n'.encode('utf-8'))
+        assert load_hist_links(str(path)) == {
+            ('ISMIP7', 'SYNTH1', 'P007'): ('P001', None)}
 
 
 class TestHistConfigidFor:
@@ -256,7 +294,8 @@ class TestBuildCommand:
         assert 'no historical C001' in note
 
     def test_self_pairing_projection_is_refused(self, tmp_path):
-        """An ESM projection with no known historical must not pair with itself."""
+        """An ESM projection with no known historical must not pair with
+        itself."""
         root = str(tmp_path)
         unit = make_unit(root, exp_group='ESM', configid='E003',
                          experiment='ssp585')
@@ -371,12 +410,24 @@ class TestBuildCommand:
         unit = make_unit(root, exp_group='PPE', configid='P002',
                          experiment='ssp585')
         args = make_args(root, hist_links='links.csv')
-        links = {'P002': ('P001', None)}
+        links = {('ISMIP7', 'SYNTH1', 'P002'): ('P001', None)}
         cmd, note = build_command(args, unit, CORE, links)
         assert cmd is not None
         assert cmd[cmd.index('--hist-configid') + 1] == 'P001'
         assert cmd[cmd.index('--hist-exp-group') + 1] == 'PPE'
         assert cmd[cmd.index('--exp-group') + 1] == 'PPE'
+
+    def test_a_link_for_another_model_is_not_used(self, tmp_path):
+        """One links file serves a whole batch: the model has to match."""
+        root = str(tmp_path)
+        make_unit(root, model='OTHER1', exp_group='PPE', configid='P001',
+                  experiment='historical', years='1850-2014')
+        unit = make_unit(root, model='SYNTH1', exp_group='PPE', configid='P007',
+                         experiment='ssp585')
+        links = {('ISMIP7', 'OTHER1', 'P007'): ('P001', None)}
+        cmd, note = build_command(make_args(root), unit, CORE, links)
+        assert cmd is None
+        assert 'no historical run is defined for P007' in note
 
     def test_link_can_point_into_another_exp_group(self, tmp_path):
         """An ESM projection referencing the CORE historical run names the
@@ -386,7 +437,7 @@ class TestBuildCommand:
                   years='1850-2014')
         unit = make_unit(root, exp_group='ESM', configid='E005',
                          experiment='ssp126')
-        links = {'E005': ('C001', 'CORE')}
+        links = {('ISMIP7', 'SYNTH1', 'E005'): ('C001', 'CORE')}
         cmd, note = build_command(make_args(root), unit, CORE, links)
         assert cmd is not None
         assert cmd[cmd.index('--hist-configid') + 1] == 'C001'
@@ -405,7 +456,7 @@ class TestBuildCommand:
         root = str(tmp_path)
         unit = make_unit(root, exp_group='PPE', configid='P007',
                          experiment='ssp585')
-        links = {'P007': ('P001', None)}
+        links = {('ISMIP7', 'SYNTH1', 'P007'): ('P001', None)}
         cmd, note = build_command(make_args(root), unit, CORE, links)
         assert cmd is None and 'no historical P001' in note
 
@@ -413,7 +464,7 @@ class TestBuildCommand:
         root = str(tmp_path)
         unit = make_unit(root, exp_group='PPE', configid='P007',
                          experiment='ssp585')
-        links = {'P007': ('P007', None)}
+        links = {('ISMIP7', 'SYNTH1', 'P007'): ('P007', None)}
         cmd, note = build_command(make_args(root), unit, CORE, links)
         assert cmd is None
         assert 'paired against itself' in note
@@ -425,7 +476,7 @@ class TestBuildCommand:
         make_unit(root, configid='C001', experiment='historical',
                   years='1850-2014')
         unit = make_unit(root, configid='C003', experiment='ssp370')
-        links = {'C003': ('P001', 'PPE')}
+        links = {('ISMIP7', 'SYNTH1', 'C003'): ('P001', 'PPE')}
         cmd, note = build_command(make_args(root), unit, CORE, links)
         assert cmd is not None
         assert cmd[cmd.index('--hist-configid') + 1] == 'C001'
@@ -438,7 +489,7 @@ class TestBuildCommand:
         root = str(tmp_path)
         unit = make_unit(root, exp_group='PPE', configid='P001',
                          experiment='historical', years='1850-2014')
-        links = {'P001': ('P009', None)}
+        links = {('ISMIP7', 'SYNTH1', 'P001'): ('P009', None)}
         cmd, note = build_command(make_args(root), unit, CORE, links)
         assert cmd is not None
         assert cmd[cmd.index('--hist-configid') + 1] == 'P001'
@@ -519,8 +570,9 @@ class TestParser:
         with pytest.raises(SystemExit) as exc:
             main(['--region', 'AIS', '--modelpath', str(tmp_path),
                   '--hist-links',
-                  str(self._links_file(tmp_path, 'configid,hist_configid\n'
-                                             'P007\n'))])
+                  str(self._links_file(
+                      tmp_path, 'group,model,configid,hist_configid\n'
+                                'ISMIP7,SYNTH1,P007\n'))])
         assert exc.value.code == 2
 
     @staticmethod
@@ -539,8 +591,9 @@ class TestMainDryRun:
                   experiment='historical', years='1850-2014')
         make_unit(root, exp_group='PPE', configid='P007',
                   experiment='ssp585')
-        links = self._links_file(tmp_path, 'configid,hist_configid\n'
-                                           'P007,P001\n')
+        links = self._links_file(
+            tmp_path, 'group,model,configid,hist_configid\n'
+                      'ISMIP7,SYNTH1,P007,P001\n')
         rc = main(['--region', 'AIS', '--modelpath', root, '--dry-run',
                    '--hist-links', str(links),
                    '--log-dir', str(tmp_path / 'logs')])
@@ -551,6 +604,34 @@ class TestMainDryRun:
         assert '[PLAN] ISMIP7/SYNTH1/PPE/P007 -- ssp585 -> hist P001' in out
         # The summary is written even for a dry run.
         assert any((tmp_path / 'logs').glob('ensemble_AIS_*.log'))
+
+    def test_links_pair_each_model_to_its_own_historical(self, tmp_path,
+                                                        capsys):
+        """One links file over two models: each P007 pairs within its model.
+
+        A links file keyed by configid alone would have given both models
+        the same historical run.
+        """
+        root = str(tmp_path / 'models')
+        make_unit(root, model='SYNTH1', exp_group='PPE', configid='P001',
+                  experiment='historical', years='1850-2014')
+        make_unit(root, model='SYNTH1', exp_group='PPE', configid='P007',
+                  experiment='ssp585')
+        make_unit(root, model='SYNTH2', exp_group='PPE', configid='P003',
+                  experiment='historical', years='1850-2014')
+        make_unit(root, model='SYNTH2', exp_group='PPE', configid='P007',
+                  experiment='ssp585')
+        links = self._links_file(
+            tmp_path, 'group,model,configid,hist_configid\n'
+                      'ISMIP7,SYNTH1,P007,P001\n'
+                      'ISMIP7,SYNTH2,P007,P003\n')
+        rc = main(['--region', 'AIS', '--modelpath', root, '--dry-run',
+                   '--hist-links', str(links),
+                   '--log-dir', str(tmp_path / 'logs')])
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert '[PLAN] ISMIP7/SYNTH1/PPE/P007 -- ssp585 -> hist P001' in out
+        assert '[PLAN] ISMIP7/SYNTH2/PPE/P007 -- ssp585 -> hist P003' in out
 
     def test_unlinked_ppe_projections_are_skipped_end_to_end(self, tmp_path,
                                                              capsys):
