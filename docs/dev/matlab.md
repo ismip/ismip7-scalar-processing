@@ -25,11 +25,35 @@ is `--basins`, `flg_mm=false` is `--no-mm` and `flg_base=true` is
 way. As in Python, `refyear` defaults to the last hist step, or 2015 for a
 self-paired ocx run.
 
+## The MATLAB ensemble driver
+
+`matlab/ensemble.m` is the MATLAB mirror of `ismip7-scalars-ensemble`: it
+walks a submissions tree, pairs each projection with its historical run by
+the same rules ({doc}`../user/ensemble` — CORE table by ESM, or a
+user-declared links table for ESM/PPE), and runs `scalars.m` once per
+experiment. Each unit runs in its own function workspace with its own
+`diary` log (written fresh each run, as Python does), a raised error is
+caught and reported as a failed unit, and a run summary lands in the log
+directory. Set workspace variables before `run()` to override any default:
+`region`, `modelpath`, `datapath`, `params_path`, `outpath`, `exp_group`,
+`groups`, `models`, `configids`, `histout`, `flg_mm`, `flg_bm`, `flg_base`,
+`dry_run`, `log_dir`, `core_csv`, `hist_links` — the same settings as the
+ensemble command-line options, with `hist_links` pointing at the links CSV.
+The bundled CORE table is found relative to `ensemble.m` itself, so a driver
+may run from the repo root or from `matlab/`. Start with `dry_run=true`,
+which plans every unit and runs none.
+
+```bash
+cd matlab
+matlab -nodisplay -nosplash -r "region='AIS'; modelpath='...'; dry_run=true; run('ensemble.m'); exit"
+```
+
 ## Where the two differ
 
 **Missing input.** MATLAB raises; Python prints one `SKIP:` line and exits 2.
-The Python behaviour exists for the batch driver, which has no MATLAB
-counterpart.
+The Python behaviour exists for the batch driver, which catches it; the
+MATLAB batch driver (`ensemble.m`) catches the raised error instead and
+reports the unit as failed, so the same protection holds in both.
 
 **Optional variables.** Python treats `sftgrf`/`sftflf` and the flux variables
 as optional, skipping the output that needs them, and with `--base-variants`
@@ -87,9 +111,15 @@ The consolidated CSV is compared separately, by
 drivers for the three mask combinations. See the README there.
 
 The outputs are f4, so differences below f4 resolution (about 10⁻⁷ relative)
-round away. In the latest full check (branch `hgoelzer/pass-meta`, C001 and
-C003 on NIRD) every variable, the time bounds and the global attributes
-matched exactly, with no differences at all. Both implementations compute in
+round away. In the latest full check (branch `hgoelzer/hist-pairing`,
+2026-12-02 on NIRD) every variable matched **exactly -- 0.0 absolute
+difference** on a real GrIS NORCE/CISM PPE submission (P001 historical +
+P003 ssp370, paired through a `--hist-links` row, 4 km, 451 CSV years), and
+the consolidated CSVs agreed to 5 × 10⁻¹² m absolute. Dry runs of the same
+harness over a 56-unit trial tree and a 248-unit full submission tree
+produced identical plans, skips and summary counters in both
+implementations. An earlier full check (branch `hgoelzer/pass-meta`, C001
+and C003 on NIRD) also matched exactly. Both implementations compute in
 double precision and round once at write time, so a genuine disagreement
 would still show up at f4 resolution. Earlier checks against
 `Submission_Tests_v1` AIS VUW/PISM1 and GrIS NORCE/CISM16x-MAR312-p50 saw
