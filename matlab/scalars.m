@@ -190,7 +190,8 @@ time_model = double(ncread(lithk_file, 'time'));
 % Time axis attributes needed for output
 time_info      = ncinfo(lithk_file, 'time');
 time_units     = '';
-time_long_name = '';
+% long_name is not CF-mandatory; fall back like the Python load_geometry (#19)
+time_long_name = 'time';
 time_calendar  = '';
 for i = 1:length(time_info.Attributes)
     switch time_info.Attributes(i).Name
@@ -740,7 +741,7 @@ for ifl = 1:size(fl_scalar_specs, 1)
     fl_tv_info  = ncinfo(fl_exp_file, 'time');
     fl_time_exp = double(ncread(fl_exp_file, 'time'));
     fl_time_units     = '';
-    fl_time_long_name = '';
+    fl_time_long_name = 'time';   % see the exp time axis above (#19)
     fl_time_calendar  = '';
     for k = 1:length(fl_tv_info.Attributes)
         switch fl_tv_info.Attributes(k).Name

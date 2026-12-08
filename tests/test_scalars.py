@@ -414,6 +414,38 @@ class TestOutputMetadata:
         with self._ds(tmp_path, 'lim') as ds:
             assert ds.contact_email == 'synthetic@example.org'
 
+    def _drop_time_long_name(self, submission, tmp_path, pattern):
+        """Remove ``time:long_name`` from one input file of a writable copy.
+
+        It is not CF-mandatory, so submissions omit it (Issue #19).
+        """
+        submission = _copied_submission(submission, tmp_path)
+        path = glob.glob(os.path.join(submission.modelpath, 'ISMIP7',
+                                      'SYNTH1', 'CORE', 'C007', pattern))[0]
+        with nc.Dataset(path, 'a') as ds:
+            ds.variables['time'].delncattr('long_name')
+        return submission
+
+    def test_missing_time_long_name_falls_back_and_does_not_crash(
+            self, submission, tmp_path):
+        """Issue #19: ``time`` without ``long_name`` used to raise
+        ``AttributeError`` and no scalar was written."""
+        submission = self._drop_time_long_name(submission, tmp_path,
+                                               'lithk_*.nc')
+        assert run_scalars(submission, tmp_path) == 0
+        with self._ds(tmp_path, 'lim') as ds:
+            assert ds.variables['time'].long_name == 'time'
+
+    def test_missing_flux_time_long_name_falls_back_too(self, submission,
+                                                        tmp_path):
+        """The flux inputs have their own time axis; it used to crash there
+        as well."""
+        submission = self._drop_time_long_name(submission, tmp_path,
+                                               'acabf_*.nc')
+        assert run_scalars(submission, tmp_path) == 0
+        with self._ds(tmp_path, 'tendacabf') as ds:
+            assert ds.variables['time'].long_name == 'time'
+
 
 def _rewrite_fl_bounds(path, mode):
     """Rebuild an FL input file with its time bounds mutated.

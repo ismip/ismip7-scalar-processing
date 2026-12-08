@@ -577,7 +577,9 @@ def load_geometry(settings):
         tv = ds.variables['time']
         time_model = tv[:]
         time_units = tv.units
-        time_long_name = tv.long_name
+        # long_name is not CF-mandatory and submissions omit it; the checker
+        # does not require it either, so fall back rather than crash (#19).
+        time_long_name = getattr(tv, 'long_name', 'time')
         time_calendar = tv.calendar
         # The checker requires these on every output file; the lithk-based
         # scalars (SLC, lim, limnsw) inherit them from this file.
@@ -1109,7 +1111,8 @@ def run_fl_scalars(settings, geom, regions, af2, area_m2, exp_is_hist):
             fl_time_exp = tv[:]
             fl_time_units = tv.units
             fl_time_calendar = tv.calendar
-            fl_time_long_name = tv.long_name
+            # See load_geometry: long_name may be absent.
+            fl_time_long_name = getattr(tv, 'long_name', 'time')
             fl_bounds_exp = _time_bounds(ds, tv, fl_exp_file)
             fl_attrs = _global_attrs(ds, fl_exp_file)
 

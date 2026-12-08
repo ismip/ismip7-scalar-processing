@@ -139,7 +139,11 @@ because their model files have none.
 Every NetCDF file holds a time coordinate and one variable, both single
 precision (f4) with the netCDF default fill value recorded as `_FillValue`,
 on an unlimited time dimension. The time coordinate copies its units,
-calendar and long name from the model file. The state and flux scalars
+calendar and long name from the model file. A model file whose `time`
+variable has no `long_name` -- it is not required by CF, and the checker does
+not look for it -- gives an output with `long_name = "time"`; `units` and
+`calendar` are still needed, and a file without them cannot be processed.
+The state and flux scalars
 carry the long name, units and standard name given in the ISMIP7 data
 request, read from the isschecker package (see {doc}`data-sources`); the
 data request gives no standard name for tendlifmassbf and tendligroundf, so
